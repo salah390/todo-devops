@@ -2,7 +2,7 @@ FROM python:3.12-slim AS builder
 
 WORKDIR /build
 COPY requirements-runtime.txt .
-RUN pip install --no-cache-dir --prefix=/install -r requirements-runtime.txt
+RUN pip install --no-cache-dir --prefix=/install --only-binary=:all: --require-hashes -r requirements-runtime.txt
 
 FROM python:3.12-slim AS runtime
 
