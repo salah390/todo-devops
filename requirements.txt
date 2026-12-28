@@ -1,7 +1,4 @@
-fastapi
-uvicorn
-sqlalchemy
-psycopg[binary]
+-r requirements-runtime.txt
 pytest
 pytest-cov
 httpx
