@@ -3,6 +3,13 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      promote_prod:
+        description: Promote the already published main-branch image to production
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -49,6 +56,65 @@ jobs:
       - name: Install locked test dependencies
         run: >-
           python -m pip install --only-binary=:all: --require-hashes -r requirements.txt
+
+      - name: Install pinned Terraform CLI
+        run: |
+          version="$(cat infra/terraform/.terraform-version)"
+          archive="terraform_${version}_linux_amd64.zip"
+          curl --fail --silent --show-error --location \
+            "https://releases.hashicorp.com/terraform/${version}/${archive}" \
+            --output "$RUNNER_TEMP/$archive"
+          curl --fail --silent --show-error --location \
+            "https://releases.hashicorp.com/terraform/${version}/terraform_${version}_SHA256SUMS" \
+            --output "$RUNNER_TEMP/terraform_SHA256SUMS"
+          expected="$(grep " ${archive}$" "$RUNNER_TEMP/terraform_SHA256SUMS" | awk '{print $1}')"
+          test -n "$expected"
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$archive" | sha256sum --check -
+          python -c "import zipfile; zipfile.ZipFile('$RUNNER_TEMP/$archive').extract('terraform', '$RUNNER_TEMP')"
+          sudo install -m 0755 "$RUNNER_TEMP/terraform" /usr/local/bin/terraform
+
+      - name: Validate Terraform and Ansible
+        run: |
+          terraform fmt -check -recursive infra/terraform
+          mkdir -p "$RUNNER_TEMP/terraform-plugin-cache"
+          export TF_PLUGIN_CACHE_DIR="$RUNNER_TEMP/terraform-plugin-cache"
+          terraform -chdir=infra/terraform/bootstrap init -backend=false -input=false
+          terraform -chdir=infra/terraform/bootstrap validate -no-color
+          terraform -chdir=infra/terraform/dev init -backend=false -input=false
+          terraform -chdir=infra/terraform/dev validate -no-color
+          ansible-playbook -i localhost, --syntax-check infra/ansible/site.yml
+
+      - name: Install pinned Helm CLI
+        run: |
+          version=v4.3.3
+          archive="$RUNNER_TEMP/helm-${version}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz" \
+            --output "$archive"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz.sha256sum" \
+            --output "$archive.sha256sum"
+          expected="$(awk '{print $1}' "$archive.sha256sum")"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+
+      - name: Resolve pinned Helm chart dependencies
+        run: helm dependency build helm/monitoring
+
+      - name: Lint and test Helm charts
+        run: |
+          helm lint helm/todo-api
+          helm lint helm/monitoring
+          python -m pytest -q helm/todo-api/tests helm/monitoring/tests
+
+      - name: Test alert expressions with Prometheus
+        run: >-
+          docker run --rm
+          -v "$GITHUB_WORKSPACE:/repo"
+          -w /repo/helm/monitoring/tests
+          prom/prometheus:v3.17.0
+          promtool test rules prometheus_rules_test.yaml
 
       - name: Run tests and generate coverage
         run: python -m pytest --cov=app --cov-report=xml:coverage.xml --cov-report=term-missing
@@ -125,3 +191,156 @@ jobs:
               docker push "$image_tag"
             fi
           done <<< "$IMAGE_TAGS"
+
+  deploy-dev:
+    needs: verify-and-publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_DEV == 'true'
+    runs-on: [self-hosted, linux, x64, todo-k3s]
+    environment: dev
+    permissions:
+      contents: read
+    env:
+      KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG }}
+      APP_DOMAIN_SUFFIX: ${{ vars.APP_DOMAIN_SUFFIX }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Helm CLI
+        run: |
+          version=v4.3.3
+          archive="$RUNNER_TEMP/helm-${version}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz" \
+            --output "$archive"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz.sha256sum" \
+            --output "$archive.sha256sum"
+          expected="$(awk '{print $1}' "$archive.sha256sum")"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+
+      - name: Configure Kubernetes access
+        run: |
+          test -n "$KUBECONFIG_CONTENT"
+          test -n "$APP_DOMAIN_SUFFIX"
+          printf '%s' "$KUBECONFIG_CONTENT" > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Deploy development environment
+        run: |
+          kubectl get secret ghcr-pull-secret -n todo-dev
+          kubectl get secret todo-api-database -n todo-dev
+          kubectl get secret todo-api-postgresql -n todo-dev
+          kubectl get secret todo-api-tls -n todo-dev
+          helm upgrade --install todo-api helm/todo-api \
+            --namespace todo-dev --create-namespace \
+            --values helm/todo-api/values-dev.yaml \
+            --set-string "ingress.host=todo-dev.${APP_DOMAIN_SUFFIX}" \
+            --set-string "image.tag=sha-${GITHUB_SHA:0:7}" \
+            --wait --atomic --timeout 5m
+          kubectl rollout status deployment/todo-api-todo-api -n todo-dev --timeout=5m
+
+  deploy-recette:
+    needs: verify-and-publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_RECETTE == 'true'
+    runs-on: [self-hosted, linux, x64, todo-k3s]
+    environment: recette
+    permissions:
+      contents: read
+    env:
+      KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG }}
+      APP_DOMAIN_SUFFIX: ${{ vars.APP_DOMAIN_SUFFIX }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Helm CLI
+        run: |
+          version=v4.3.3
+          archive="$RUNNER_TEMP/helm-${version}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz" \
+            --output "$archive"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz.sha256sum" \
+            --output "$archive.sha256sum"
+          expected="$(awk '{print $1}' "$archive.sha256sum")"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+
+      - name: Configure Kubernetes access
+        run: |
+          test -n "$KUBECONFIG_CONTENT"
+          test -n "$APP_DOMAIN_SUFFIX"
+          printf '%s' "$KUBECONFIG_CONTENT" > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Deploy recette environment
+        run: |
+          kubectl get secret ghcr-pull-secret -n todo-recette
+          kubectl get secret todo-api-database -n todo-recette
+          kubectl get secret todo-api-postgresql -n todo-recette
+          kubectl get secret todo-api-tls -n todo-recette
+          helm upgrade --install todo-api helm/todo-api \
+            --namespace todo-recette --create-namespace \
+            --values helm/todo-api/values-recette.yaml \
+            --set-string "ingress.host=todo-recette.${APP_DOMAIN_SUFFIX}" \
+            --set-string "image.tag=sha-${GITHUB_SHA:0:7}" \
+            --wait --atomic --timeout 5m
+          kubectl rollout status deployment/todo-api-todo-api -n todo-recette --timeout=5m
+
+  deploy-prod:
+    needs: verify-and-publish
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.promote_prod
+    runs-on: [self-hosted, linux, x64, todo-k3s]
+    environment: prod
+    permissions:
+      contents: read
+    env:
+      KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG }}
+      APP_DOMAIN_SUFFIX: ${{ vars.APP_DOMAIN_SUFFIX }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Helm CLI
+        run: |
+          version=v4.3.3
+          archive="$RUNNER_TEMP/helm-${version}-linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz" \
+            --output "$archive"
+          curl --fail --silent --show-error --location \
+            "https://get.helm.sh/helm-${version}-linux-amd64.tar.gz.sha256sum" \
+            --output "$archive.sha256sum"
+          expected="$(awk '{print $1}' "$archive.sha256sum")"
+          printf '%s  %s\n' "$expected" "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+
+      - name: Configure production Kubernetes access
+        run: |
+          test -n "$KUBECONFIG_CONTENT"
+          test -n "$APP_DOMAIN_SUFFIX"
+          printf '%s' "$KUBECONFIG_CONTENT" > "$RUNNER_TEMP/kubeconfig"
+          chmod 600 "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Promote verified main image to production
+        run: |
+          kubectl get secret ghcr-pull-secret -n todo-prod
+          kubectl get secret todo-api-database -n todo-prod
+          kubectl get secret todo-api-postgresql -n todo-prod
+          kubectl get secret todo-api-tls -n todo-prod
+          helm upgrade --install todo-api helm/todo-api \
+            --namespace todo-prod --create-namespace \
+            --values helm/todo-api/values-prod.yaml \
+            --set-string "ingress.host=todo-prod.${APP_DOMAIN_SUFFIX}" \
+            --set-string "image.tag=sha-${GITHUB_SHA:0:7}" \
+            --wait --atomic --timeout 5m
+          kubectl rollout status deployment/todo-api-todo-api -n todo-prod --timeout=5m

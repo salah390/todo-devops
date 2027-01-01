@@ -1,0 +1,9 @@
+location             = "SET_AFTER_SUBSCRIPTION_CHECK"
+name_prefix          = "todo-devops"
+storage_account_name = "SET_A_GLOBALLY_UNIQUE_NAME"
+
+tags = {
+  project     = "todo-devops"
+  environment = "bootstrap"
+  managed-by  = "terraform"
+}

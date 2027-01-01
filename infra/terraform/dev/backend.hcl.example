@@ -1,0 +1,5 @@
+resource_group_name  = "todo-devops-tfstate-rg"
+storage_account_name = "SET_A_GLOBALLY_UNIQUE_NAME"
+container_name       = "tfstate"
+key                  = "todo-devops/dev.terraform.tfstate"
+use_azuread_auth     = true
