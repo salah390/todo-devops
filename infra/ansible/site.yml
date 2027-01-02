@@ -1,0 +1,99 @@
+---
+- name: Install and configure K3s on the Azure VM
+  hosts: k3s
+  become: true
+  gather_facts: true
+
+  vars:
+    k3s_version: "v1.37.4+k3s1"
+    k3s_binary_url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_version | urlencode }}/k3s"
+    k3s_binary_sha256: "ad6b0a993104a25431e33689048daa021c446e0dbe084da22ab3efe4cea65107"
+
+  tasks:
+    - name: Ensure K3s prerequisites are installed
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Download the pinned K3s binary and verify its checksum
+      ansible.builtin.get_url:
+        url: "{{ k3s_binary_url }}"
+        dest: /usr/local/bin/k3s
+        owner: root
+        group: root
+        mode: "0755"
+        checksum: "sha256:{{ k3s_binary_sha256 }}"
+      notify: Restart K3s
+
+    - name: Install K3s server systemd unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/k3s.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=Lightweight Kubernetes
+          Documentation=https://k3s.io
+          Wants=network-online.target
+          After=network-online.target
+
+          [Service]
+          Type=notify
+          EnvironmentFile=-/etc/default/k3s
+          KillMode=process
+          Delegate=yes
+          LimitNOFILE=1048576
+          LimitNPROC=infinity
+          LimitCORE=infinity
+          TasksMax=infinity
+          TimeoutStartSec=0
+          Restart=always
+          RestartSec=5s
+          ExecStart=/usr/local/bin/k3s server --write-kubeconfig-mode 0640 --tls-san {{ k3s_tls_san | default(ansible_host | default(inventory_hostname)) }}
+
+          [Install]
+          WantedBy=multi-user.target
+      notify:
+        - Reload systemd
+        - Restart K3s
+
+    - name: Enable and start K3s
+      ansible.builtin.systemd:
+        name: k3s
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Wait for the Kubernetes API to be ready
+      ansible.builtin.command:
+        cmd: /usr/local/bin/k3s kubectl get nodes
+      register: k3s_node_check
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: k3s_node_check.rc == 0
+
+    - name: Read K3s node readiness
+      ansible.builtin.command:
+        cmd: /usr/local/bin/k3s kubectl get nodes -o wide
+      register: k3s_node_status
+      changed_when: false
+
+    - name: Show K3s node readiness
+      ansible.builtin.debug:
+        var: k3s_node_status.stdout_lines
+
+  handlers:
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: Restart K3s
+      ansible.builtin.systemd:
+        name: k3s
+        state: restarted

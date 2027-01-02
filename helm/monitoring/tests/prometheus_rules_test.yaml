@@ -1,0 +1,48 @@
+rule_files:
+  - ../files/todo-api-rules.yaml
+
+evaluation_interval: 30s
+
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{namespace="todo-prod",deployment="todo-api-todo-api"}'
+        values: "0+0x10"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: TodoApiUnavailable
+        exp_alerts:
+          - exp_labels:
+              namespace: todo-prod
+              deployment: todo-api-todo-api
+              severity: critical
+
+  - interval: 30s
+    input_series:
+      - series: 'http_requests_total{namespace="todo-recette",status="5xx"}'
+        values: "0+10x20"
+      - series: 'http_requests_total{namespace="todo-recette",status="2xx"}'
+        values: "0+90x20"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: TodoApiHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              namespace: todo-recette
+              severity: warning
+
+  - interval: 30s
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{namespace="todo-dev",le="0.25"}'
+        values: "0+0x20"
+      - series: 'http_request_duration_seconds_bucket{namespace="todo-dev",le="0.5"}'
+        values: "0+100x20"
+      - series: 'http_request_duration_seconds_bucket{namespace="todo-dev",le="+Inf"}'
+        values: "0+100x20"
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: TodoApiHighLatency
+        exp_alerts:
+          - exp_labels:
+              namespace: todo-dev
+              severity: warning

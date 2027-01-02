@@ -1,0 +1,58 @@
+groups:
+  - name: todo-api.availability
+    interval: 30s
+    rules:
+      - alert: TodoApiUnavailable
+        expr: |
+          kube_deployment_status_replicas_available{
+            namespace=~"todo-(dev|recette|prod)",
+            deployment=~".*todo-api.*"
+          } == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "To-Do API has no available replicas"
+          description: "Deployment {{ $labels.deployment }} in {{ $labels.namespace }} has had zero available replicas for 2 minutes."
+
+  - name: todo-api.request-quality
+    interval: 30s
+    rules:
+      - alert: TodoApiHighErrorRate
+        expr: |
+          (
+            sum by (namespace) (rate(http_requests_total{namespace=~"todo-(dev|recette|prod)", status="5xx"}[5m]))
+            /
+            clamp_min(sum by (namespace) (rate(http_requests_total{namespace=~"todo-(dev|recette|prod)"}[5m])), 0.001)
+          ) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "To-Do API 5xx rate is above 5%"
+          description: "The 5xx request ratio in {{ $labels.namespace }} has exceeded 5% for 2 minutes."
+
+      - alert: TodoApiHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (namespace, le) (
+              rate(http_request_duration_seconds_bucket{namespace=~"todo-(dev|recette|prod)"}[5m])
+            )
+          ) > 0.3
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "To-Do API p95 latency exceeds 300 ms"
+          description: "The p95 request latency in {{ $labels.namespace }} has exceeded 300 ms for 2 minutes."
+
+      - alert: TodoApiScrapeMissing
+        expr: |
+          absent_over_time(up{namespace=~"todo-(dev|recette|prod)", service=~".*todo-api.*"}[5m])
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "To-Do API metrics are missing"
+          description: "Prometheus has not scraped a To-Do API endpoint for 5 minutes."

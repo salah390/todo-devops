@@ -1,0 +1,9 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: todo-api-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  {{- .Files.Get "files/todo-api-rules.yaml" | nindent 2 }}

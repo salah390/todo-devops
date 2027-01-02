@@ -1,9 +1,13 @@
 import os
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from starlette.staticfiles import StaticFiles
 
 # SQLite is the local default; set DATABASE_URL to use PostgreSQL.
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./todo.db")
@@ -28,11 +32,19 @@ class TaskIn(BaseModel):
 
 Base.metadata.create_all(engine)
 app = FastAPI(title="Todo API")
+Instrumentator().instrument(app).expose(app, include_in_schema=False)
+APP_DIR = Path(__file__).resolve().parent
+app.mount("/static", StaticFiles(directory=APP_DIR / "static"), name="static")
 
 
 def get_db():
     with Session(engine) as db:
         yield db
+
+
+@app.get("/", include_in_schema=False)
+def dashboard():
+    return FileResponse(APP_DIR / "templates" / "index.html")
 
 
 def find_task(task_id: int, db: Session) -> Task:

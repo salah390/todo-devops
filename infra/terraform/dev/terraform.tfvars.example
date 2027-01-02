@@ -1,0 +1,10 @@
+location          = "SET_AFTER_SUBSCRIPTION_CHECK"
+admin_source_cidr = "SET_YOUR_PUBLIC_IP/32"
+ssh_public_key    = "SET_PUBLIC_KEY_ONLY"
+
+# Confirm this SKU against the subscription quota and student-credit balance first.
+vm_size = "Standard_B2ms"
+
+tags = {
+  course = "EMSI"
+}

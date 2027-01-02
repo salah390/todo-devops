@@ -1,0 +1,15 @@
+apiVersion: v2
+name: todo-monitoring
+description: Prometheus, Grafana, Loki and Alertmanager for the To-Do K3s cluster.
+type: application
+version: 0.1.0
+dependencies:
+  - name: kube-prometheus-stack
+    version: 97.3.1
+    repository: https://prometheus-community.github.io/helm-charts
+  - name: loki
+    version: 22.8.4
+    repository: https://grafana-community.github.io/helm-charts
+  - name: alloy
+    version: 1.17.0
+    repository: https://grafana.github.io/helm-charts

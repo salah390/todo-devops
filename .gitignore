@@ -4,3 +4,12 @@ __pycache__/
 .env
 .coverage
 coverage.xml
+*.tfstate
+*.tfstate.*
+*.tfplan
+.terraform/
+*.tfvars
+!*.tfvars.example
+backend.hcl
+infra/ansible/inventory/*.ini
+helm/monitoring/charts/
